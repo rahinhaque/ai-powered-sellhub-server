@@ -56,6 +56,68 @@ app.get("/api/products/:id", async (req, res, next) => {
   }
 });
 
+// ── AI Service Proxy Routes ──
+
+const aiServiceUrl = process.env.AI_SERVICE_URL || "http://localhost:8000";
+
+// POST /api/ai/chat → streams SSE from Python AI service
+app.post("/api/ai/chat", async (req, res, next) => {
+  try {
+    const upstream = await fetch(`${aiServiceUrl}/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req.body),
+    });
+
+    if (!upstream.ok) {
+      const text = await upstream.text();
+      res.status(upstream.status).json({ error: text });
+      return;
+    }
+
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+
+    if (upstream.body) {
+      const reader = upstream.body.getReader();
+      const decoder = new TextDecoder();
+
+      const pump = async (): Promise<void> => {
+        const { done, value } = await reader.read();
+        if (done) {
+          res.end();
+          return;
+        }
+        res.write(decoder.decode(value, { stream: true }));
+        return pump();
+      };
+
+      await pump();
+    } else {
+      res.end();
+    }
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/ai/recommendations → JSON proxy to Python AI service
+app.post("/api/ai/recommendations", async (req, res, next) => {
+  try {
+    const upstream = await fetch(`${aiServiceUrl}/recommendations`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req.body),
+    });
+
+    const data = await upstream.json();
+    res.status(upstream.status).json(data);
+  } catch (error) {
+    next(error);
+  }
+});
+
 // Global Error Handler Middleware
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
   // Log the error internally for server-side debugging
