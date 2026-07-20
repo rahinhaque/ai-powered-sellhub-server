@@ -1,21 +1,51 @@
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
-import { fetchProducts, fetchProductById, UpstreamError } from "./lib/escuelajsClient.js";
+import {
+  fetchProducts,
+  fetchProductById,
+  UpstreamError,
+} from "./lib/escuelajsClient.js";
 
 dotenv.config();
 
 const app = express();
 const port = process.env.PORT || 3001;
-const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+
+// Build allowed origins list from FRONTEND_URL (comma-separated) + localhost fallback
+const allowedOrigins: string[] = [
+  "http://localhost:3000",
+  "http://localhost:3001",
+];
+const envOrigins = process.env.FRONTEND_URL;
+if (envOrigins) {
+  envOrigins.split(",").forEach((o) => {
+    const trimmed = o.trim();
+    if (trimmed && !allowedOrigins.includes(trimmed)) {
+      allowedOrigins.push(trimmed);
+    }
+  });
+}
 
 // CORS middleware configuration
 app.use(
   cors({
-    origin: frontendUrl,
+    origin(origin, callback) {
+      // Allow requests with no origin (curl, server-to-server, same-origin)
+      if (!origin) return callback(null, true);
+
+      if (
+        allowedOrigins.includes(origin) ||
+        /\.vercel\.app$/.test(origin)
+      ) {
+        return callback(null, true);
+      }
+
+      callback(new Error(`CORS blocked for origin: ${origin}`));
+    },
     methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization"],
-  })
+  }),
 );
 
 app.use(express.json());
@@ -28,8 +58,12 @@ app.get("/health", (req, res) => {
 // GET /api/products
 app.get("/api/products", async (req, res, next) => {
   try {
-    const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : undefined;
-    const offset = req.query.offset ? parseInt(req.query.offset as string, 10) : undefined;
+    const limit = req.query.limit
+      ? parseInt(req.query.limit as string, 10)
+      : undefined;
+    const offset = req.query.offset
+      ? parseInt(req.query.offset as string, 10)
+      : undefined;
 
     const products = await fetchProducts(offset, limit);
     res.json(products);
@@ -42,7 +76,7 @@ app.get("/api/products", async (req, res, next) => {
 app.get("/api/products/:id", async (req, res, next) => {
   try {
     const { id } = req.params;
-    
+
     // Quick validation to prevent requesting obviously invalid IDs
     if (!id || id.trim() === "") {
       res.status(400).json({ error: "Product ID is required" });
@@ -119,23 +153,37 @@ app.post("/api/ai/recommendations", async (req, res, next) => {
 });
 
 // Global Error Handler Middleware
-app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
-  // Log the error internally for server-side debugging
-  console.error(`[${new Date().toISOString()}] Error encountered:`, err.message || err);
+app.use(
+  (
+    err: any,
+    req: express.Request,
+    res: express.Response,
+    next: express.NextFunction,
+  ) => {
+    // Log the error internally for server-side debugging
+    console.error(
+      `[${new Date().toISOString()}] Error encountered:`,
+      err.message || err,
+    );
 
-  if (err instanceof UpstreamError) {
-    res.status(err.statusCode).json({ error: err.message });
-    return;
-  }
+    if (err instanceof UpstreamError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
 
-  const statusCode = err.status || err.statusCode || 500;
-  res.status(statusCode).json({
-    error: err.message || "An unexpected internal server error occurred",
-  });
-});
+    const statusCode = err.status || err.statusCode || 500;
+    res.status(statusCode).json({
+      error: err.message || "An unexpected internal server error occurred",
+    });
+  },
+);
 
 app.listen(port, () => {
-  console.log(`[Server] Express backend is running at http://localhost:${port}`);
-  console.log(`[Server] Upstream API target: ${process.env.ESCUELAJS_API_BASE_URL}`);
-  console.log(`[Server] Allowed CORS origin: ${frontendUrl}`);
+  console.log(
+    `[Server] Express backend is running at http://localhost:${port}`,
+  );
+  console.log(
+    `[Server] Upstream API target: ${process.env.ESCUELAJS_API_BASE_URL}`,
+  );
+  console.log(`[Server] Allowed CORS origins: ${allowedOrigins.join(", ")}`);
 });
